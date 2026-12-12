@@ -1,28 +1,36 @@
 //! Masaüstü penceresi (tao + wry → WebView2) ve uygulama içi tarayıcı.
 
 use crate::accounts::Identity;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use crate::session::{restore_cookies, set_soundcloud_oauth_cookie, snapshot_cookies, wipe_session_blocking};
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use std::sync::Arc;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use std::time::{Duration, Instant};
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use tao::dpi::{PhysicalPosition, PhysicalSize, Size};
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use tao::event::{Event, WindowEvent};
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopWindowTarget};
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use tao::window::{Window, WindowBuilder};
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use wry::{WebView, WebViewBuilder};
 
-#[cfg(windows)]
+#[cfg(all(not(any(target_os = "android", target_os = "ios")), windows))]
 fn hwnd_of(w: &Window) -> isize {
     use tao::platform::windows::WindowExtWindows;
     w.hwnd() as isize
 }
 
-#[cfg(not(windows))]
+#[cfg(all(not(any(target_os = "android", target_os = "ios")), not(windows)))]
 fn hwnd_of(_w: &Window) -> isize {
     0
 }
 
 /// Dahili SoundCloud yükleme penceresine aktarılacak parça verisi.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct UploadJob {
     pub filename: String,
     pub title: String,
@@ -34,7 +42,7 @@ pub struct UploadJob {
 }
 
 /// SoundCloud for Artists Monetization otomasyonu için iş tanımı.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct MonetizeJob {
     pub target_title: Option<String>,
     pub resubmit_rejected: bool,
@@ -85,18 +93,89 @@ pub enum UiEvent {
     ForceExit,
 }
 
+impl UiEvent {
+    #[cfg(any(target_os = "android", target_os = "ios", test))]
+    pub fn to_json_value(&self) -> serde_json::Value {
+        use serde_json::json;
+        match self {
+            Self::OpenBrowser(url) => json!({ "type": "OpenBrowser", "url": url }),
+            Self::ScBounds { visible, x, y, w, h } => {
+                json!({ "type": "ScBounds", "visible": visible, "x": x, "y": y, "w": w, "h": h })
+            }
+            Self::ScNavigate(target) => json!({ "type": "ScNavigate", "target": target }),
+            Self::ScClearSession => json!({ "type": "ScClearSession" }),
+            Self::AddAccount => json!({ "type": "AddAccount" }),
+            Self::SwitchAccount { from, to } => json!({ "type": "SwitchAccount", "from": from, "to": to }),
+            Self::SnapshotAccount(id) => json!({ "type": "SnapshotAccount", "identity": id }),
+            Self::ScSetOauthCookie(token) => json!({ "type": "ScSetOauthCookie", "token": token }),
+            Self::ScInjectUpload(job) => json!({ "type": "ScInjectUpload", "job": job }),
+            Self::ScCancelUpload => json!({ "type": "ScCancelUpload" }),
+            Self::ScStartMonetize(job) => json!({ "type": "ScStartMonetize", "job": job }),
+            Self::LoginDetected => json!({ "type": "LoginDetected" }),
+            Self::FocusMain => json!({ "type": "FocusMain" }),
+            Self::UiReady => json!({ "type": "UiReady" }),
+            Self::ForceExit => json!({ "type": "ForceExit" }),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct UiSender {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    proxy: tao::event_loop::EventLoopProxy<UiEvent>,
+}
+
+impl UiSender {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub fn new(proxy: tao::event_loop::EventLoopProxy<UiEvent>) -> Self {
+        Self { proxy }
+    }
+
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    pub fn new() -> Self {
+        Self {}
+    }
+
+    pub fn send_event(&self, event: UiEvent) -> Result<(), String> {
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        {
+            self.proxy.send_event(event).map_err(|e| e.to_string())
+        }
+        #[cfg(target_os = "android")]
+        {
+            crate::android::emit_ui_event(event)
+        }
+        #[cfg(target_os = "ios")]
+        {
+            crate::ios::emit_ui_event(event)
+        }
+    }
+}
+
 /// SoundCloud giriş, yükleme ve monetization sayfaları.
 pub const SIGNIN_URL: &str = "https://soundcloud.com/signin";
 pub const UPLOAD_URL: &str = "https://soundcloud.com/upload";
 pub const MONETIZE_URL: &str = "https://artists.soundcloud.com/monetization/soundcloud";
 
+/// soundcloud.com/logout (veya /signout) sayfası mı? SoundCloud, geçersiz/bayat oturum
+/// çerezi gördüğünde buraya yönlendirir ve uygulama içinde bu sayfada takılı kalır.
+pub fn is_sc_logout_url(url: &str) -> bool {
+    let rest = url
+        .strip_prefix("https://soundcloud.com")
+        .or_else(|| url.strip_prefix("https://m.soundcloud.com"))
+        .unwrap_or("");
+    let path = rest.split(['?', '#']).next().unwrap_or("");
+    let path = path.trim_end_matches('/');
+    path == "/logout" || path == "/signout"
+}
+
 /// soundcloud.com ve artists.soundcloud.com sayfalarına enjekte edilen köprü betiği:
 /// 1) Giriş yapılmış hesabı algılar (`sc_user`).
 /// 2) `/upload` akışında MP3 + başlık + kapak + Upload + Amplify otomasyonunu çalıştırır.
 /// 3) `artists.soundcloud.com/monetization/soundcloud` üzerinde yeni & reddedilenleri gönderir.
-const SC_BRIDGE_JS: &str = r##"
+pub const SC_BRIDGE_JS: &str = r##"
 (function () {
-  var scHost = location.hostname === "soundcloud.com" || location.hostname === "artists.soundcloud.com";
+  var scHost = location.hostname === "soundcloud.com" || location.hostname === "m.soundcloud.com" || location.hostname === "artists.soundcloud.com";
   if (!scHost || window !== window.top || !window.ipc) return;
   var lastSentKey = "";
   window.__scsLiveArtist = window.__scsLiveArtist || "";
@@ -998,11 +1077,13 @@ const SC_BRIDGE_JS: &str = r##"
 "##;
 
 /// Tarayıcıdan gelen hesap ve yükleme bildirimlerini işler.
-fn handle_ipc(state: &crate::state::AppState, page: &str, body: &str) {
+pub fn handle_ipc(state: &crate::state::AppState, page: &str, body: &str) {
     use std::sync::atomic::Ordering;
 
     let from_sc = page.starts_with("https://soundcloud.com/")
         || page == "https://soundcloud.com"
+        || page.starts_with("https://m.soundcloud.com/")
+        || page == "https://m.soundcloud.com"
         || page.starts_with("https://artists.soundcloud.com/")
         || page == "https://artists.soundcloud.com";
     if !from_sc {
@@ -1110,6 +1191,13 @@ fn handle_ipc(state: &crate::state::AppState, page: &str, body: &str) {
     }
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub use desktop::run;
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod desktop {
+use super::*;
+
 pub fn run(port: u16, state: Arc<crate::state::AppState>) -> ! {
     use std::sync::atomic::Ordering;
 
@@ -1117,7 +1205,7 @@ pub fn run(port: u16, state: Arc<crate::state::AppState>) -> ! {
 
     // HTTP katmanı bu proxy üzerinden pencere açtırabiliyor.
     if let Ok(mut slot) = state.ui_tx.lock() {
-        *slot = Some(event_loop.create_proxy());
+        *slot = Some(UiSender::new(event_loop.create_proxy()));
     }
 
     let (initial_size, initial_pos, want_maximize) = initial_window_geometry(&event_loop, &state);
@@ -1218,6 +1306,11 @@ pub fn run(port: u16, state: Arc<crate::state::AppState>) -> ! {
     let mut monetize_seq: u64 = 0;
     let mut pending_monetize: Option<(MonetizeJob, u64, Option<Instant>)> = None;
     let mut auth_wall_since: Option<Instant> = None;
+    // /logout döngüsü koruması: takılma başlangıcı, son kurtarma denemesi, kurtarma sonrası
+    // yeniden kaydedilecek hesap (bayat çerez anlık görüntüsünü tazelemek için).
+    let mut logout_since: Option<Instant> = None;
+    let mut last_logout_fix: Option<Instant> = None;
+    let mut resnap_after_fix: Option<(Identity, Instant)> = None;
     // Tarayıcı penceresi giriş için mi açıldı? (Giriş bitince kendiliğinden kapanır.)
     let mut opened_for_login = false;
     // "Hesap ekle" sırasında oturumu kapatılan önceki hesap (iptal edilirse geri yüklenir).
@@ -1585,6 +1678,59 @@ pub fn run(port: u16, state: Arc<crate::state::AppState>) -> ! {
             }
         }
 
+        // SoundCloud bayat/bozuk oturum çerezlerinde /logout'a yönlendirip orada döngüye giriyor.
+        // Kullanıcının elle yaptığı "çıkış + token ile giriş" adımını otomatik yap: çerezleri
+        // tamamen silip hesabın kayıtlı token'ını yeniden yükle. Kısa sürede tekrarlarsa
+        // döngüye girmemek için temiz bir çıkış yap.
+        let sc_url_now = sc_webview.as_ref().and_then(|wv| wv.url().ok());
+        if sc_url_now.as_deref().map(is_sc_logout_url).unwrap_or(false) {
+            let since = *logout_since.get_or_insert_with(Instant::now);
+            if since.elapsed() >= Duration::from_millis(800) {
+                logout_since = None;
+                resnap_after_fix = None;
+                let id = Identity::from(&*state.auth.blocking_read());
+                let may_retry = last_logout_fix
+                    .map_or(true, |t| t.elapsed() >= Duration::from_secs(90));
+                let token = if id.is_valid() && may_retry {
+                    crate::accounts::token_for(&id.user_id).filter(|t| !t.trim().is_empty())
+                } else {
+                    None
+                };
+                last_logout_fix = Some(Instant::now());
+                pending_upload = None;
+                pending_monetize = None;
+                match token {
+                    Some(tok) => {
+                        let _ = set_soundcloud_oauth_cookie(&main_webview, &tok);
+                        resnap_after_fix = Some((id, Instant::now()));
+                    }
+                    None => {
+                        clear_webview_sc_session(&main_webview);
+                        *state.auth.blocking_write() = Default::default();
+                        let _ = crate::auth::clear();
+                    }
+                }
+                if let Some(wv) = sc_webview.as_ref() {
+                    let _ = wv.load_url("https://soundcloud.com/discover");
+                }
+            }
+        } else {
+            logout_since = None;
+            // Kurtarma tuttu: hesabın kayıtlı çerezlerini temiz oturumla değiştir.
+            if let Some((ref id, at)) = resnap_after_fix {
+                let on_sc = sc_url_now
+                    .as_deref()
+                    .map(|u| u.starts_with("https://soundcloud.com/"))
+                    .unwrap_or(false);
+                if on_sc && at.elapsed() >= Duration::from_secs(6) {
+                    if Identity::from(&*state.auth.blocking_read()).user_id == id.user_id {
+                        snapshot_account(&main_webview, id);
+                    }
+                    resnap_after_fix = None;
+                }
+            }
+        }
+
         // artists.soundcloud.com oturum açtırmaya yönlendirdiyse (web-auth/signin) takılma, hatayı göster.
         if pending_monetize.is_some() {
             let on_wall = sc_webview
@@ -1925,4 +2071,21 @@ fn load_icon() -> Option<tao::window::Icon> {
     let img = image::load_from_memory(&bytes).ok()?.to_rgba8();
     let (w, h) = img.dimensions();
     tao::window::Icon::from_rgba(img.into_raw(), w, h).ok()
+}
+}
+
+#[cfg(test)]
+mod logout_url_tests {
+    use super::is_sc_logout_url;
+
+    #[test]
+    fn detects_logout_pages() {
+        assert!(is_sc_logout_url("https://soundcloud.com/logout"));
+        assert!(is_sc_logout_url("https://soundcloud.com/logout/"));
+        assert!(is_sc_logout_url("https://soundcloud.com/logout?x=1"));
+        assert!(is_sc_logout_url("https://m.soundcloud.com/signout#a"));
+        assert!(!is_sc_logout_url("https://soundcloud.com/logoutfan"));
+        assert!(!is_sc_logout_url("https://soundcloud.com/discover"));
+        assert!(!is_sc_logout_url("https://artists.soundcloud.com/logout"));
+    }
 }

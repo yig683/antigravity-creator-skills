@@ -173,10 +173,13 @@ pub struct StreamSource {
     /// Kaynak zaten MP3 mü? Öyleyse yeniden kodlamadan kopyalanır
     /// (kalite kaybı yok, daha hızlı).
     pub mp3: bool,
+    /// Kaynak HLS oynatma listesi mi?
+    pub hls: bool,
 }
 
 pub struct ScClient {
     http: reqwest::Client,
+    stream_http: reqwest::Client,
     client_id: RwLock<String>,
 }
 
@@ -192,6 +195,11 @@ impl ScClient {
             .timeout(Duration::from_secs(25))
             .connect_timeout(Duration::from_secs(10))
             .build()?;
+        let stream_http = reqwest::Client::builder()
+            .user_agent(UA)
+            .connect_timeout(Duration::from_secs(15))
+            .read_timeout(Duration::from_secs(30))
+            .build()?;
         // Önceki oturumda kazınan anahtarı kullan; her açılışta
         // soundcloud.com'u yeniden taramaya gerek yok. Geçersizse ilk 401'de
         // kendiliğinden yenilenir.
@@ -203,6 +211,7 @@ impl ScClient {
         }
         Ok(Self {
             http,
+            stream_http,
             client_id: RwLock::new(initial),
         })
     }
@@ -468,6 +477,7 @@ impl ScClient {
             return Ok(StreamSource {
                 url,
                 mp3: is_mp3_mime(&t.mime),
+                hls: false,
             });
         }
 
@@ -486,10 +496,12 @@ impl ScClient {
                 0
             } else if t.preset.contains("160") {
                 1
+            } else if t.mime.contains("mp4") {
+                2
             } else if t.mime.contains("mpegurl") || t.preset.contains("abr") {
                 3
             } else {
-                2
+                4
             }
         });
         for t in hls {
@@ -497,6 +509,7 @@ impl ScClient {
                 return Ok(StreamSource {
                     url,
                     mp3: is_mp3_mime(&t.mime),
+                    hls: true,
                 });
             }
         }
@@ -541,9 +554,9 @@ impl ScClient {
         Err("Bu parça önizlenemedi".into())
     }
 
-    /// Önizleme için verilen ses URL'sini (gerekirse Range başlığı ile) okur.
+    /// Önizleme ve dahili akış vekili için verilen ses URL'sini (gerekirse Range başlığı ile) okur.
     pub async fn fetch_audio_response(&self, url: &str, range: Option<&str>) -> Result<reqwest::Response, String> {
-        let mut req = self.http.get(url);
+        let mut req = self.stream_http.get(url);
         if let Some(r) = range {
             req = req.header(reqwest::header::RANGE, r);
         }

@@ -6,9 +6,28 @@
 //! üretilen müzik ise kullanıcının `Müzik` klasöründe tutuluyor.
 
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 pub const APP_DIR_NAME: &str = "SoundCloudStudio";
 pub const MUSIC_DIR_NAME: &str = "SoundCloud_Dinleme_Arsivi";
+
+static ANDROID_DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
+static ANDROID_MUSIC_DIR: OnceLock<PathBuf> = OnceLock::new();
+static ANDROID_DOWNLOADS_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+#[cfg(target_os = "android")]
+pub fn init_android_paths(data: PathBuf, music: PathBuf, downloads: PathBuf) {
+    let _ = ANDROID_DATA_DIR.set(data);
+    let _ = ANDROID_MUSIC_DIR.set(music);
+    let _ = ANDROID_DOWNLOADS_DIR.set(downloads);
+}
+
+#[cfg(target_os = "ios")]
+pub fn init_ios_paths(data: PathBuf, music: PathBuf, downloads: PathBuf) {
+    let _ = ANDROID_DATA_DIR.set(data);
+    let _ = ANDROID_MUSIC_DIR.set(music);
+    let _ = ANDROID_DOWNLOADS_DIR.set(downloads);
+}
 
 fn home() -> PathBuf {
     std::env::var_os("USERPROFILE")
@@ -26,6 +45,9 @@ pub fn exe_dir() -> PathBuf {
 
 /// Uygulama durumu (ayarlar, geçmiş, kapak önbelleği).
 pub fn data_dir() -> PathBuf {
+    if let Some(dir) = ANDROID_DATA_DIR.get() {
+        return dir.clone();
+    }
     let base = std::env::var_os("APPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(|| home().join("AppData").join("Roaming"));
@@ -37,10 +59,16 @@ pub fn ensure_dir(p: &Path) -> std::io::Result<()> {
 }
 
 pub fn default_music_dir() -> PathBuf {
+    if let Some(dir) = ANDROID_MUSIC_DIR.get() {
+        return dir.clone();
+    }
     home().join("Music").join(MUSIC_DIR_NAME)
 }
 
 pub fn downloads_preset_dir() -> PathBuf {
+    if let Some(dir) = ANDROID_DOWNLOADS_DIR.get() {
+        return dir.clone();
+    }
     home().join("Downloads").join("my_tracks")
 }
 
@@ -122,6 +150,32 @@ pub fn ffmpeg_path() -> PathBuf {
         }
     }
     local
+}
+
+pub fn ffmpeg_available() -> bool {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        true
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        ffmpeg_path().is_file()
+    }
+}
+
+pub fn ffmpeg_display_path() -> String {
+    #[cfg(target_os = "android")]
+    {
+        "FFmpegKit (dahili)".to_string()
+    }
+    #[cfg(target_os = "ios")]
+    {
+        "Dahili MP3 Dönüştürücü (iOS)".to_string()
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        ffmpeg_path().display().to_string()
+    }
 }
 
 /// Başlangıçta gerekli klasörleri hazırla.

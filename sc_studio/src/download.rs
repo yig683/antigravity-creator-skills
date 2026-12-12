@@ -4,10 +4,13 @@ use crate::id3::{self, Tags};
 use crate::sc::{StreamSource, Track};
 use crate::state::{save_meta, AppState, TrackMeta};
 use crate::titles::generate_smart_title;
-use anyhow::{anyhow, Context, Result};
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use anyhow::Context;
+use anyhow::{anyhow, Result};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use tokio::io::{AsyncBufReadExt, BufReader};
 
 #[derive(Debug, Clone, Deserialize)]
@@ -22,6 +25,7 @@ pub struct DownloadItem {
     pub thumbnail: String,
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)";
 
 /// Windows'ta dosya adında yasak olan karakterleri temizler.
@@ -102,7 +106,7 @@ async fn ffmpeg_to_mp3(
     total: usize,
 ) -> Result<()> {
     if source.mp3 {
-        match run_ffmpeg(state, &source.url, out, duration_secs, index, total, true).await {
+        match run_ffmpeg(state, source, out, duration_secs, index, total, true).await {
             Ok(()) => return Ok(()),
             // Kopyalama nadiren başarısız olur (bozuk bölüm vb.); o zaman
             // yeniden kodlamaya düş.
@@ -111,18 +115,20 @@ async fn ffmpeg_to_mp3(
             }
         }
     }
-    run_ffmpeg(state, &source.url, out, duration_secs, index, total, false).await
+    run_ffmpeg(state, source, out, duration_secs, index, total, false).await
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 async fn run_ffmpeg(
     state: &Arc<AppState>,
-    url: &str,
+    source: &StreamSource,
     out: &Path,
     duration_secs: f64,
     index: usize,
     total: usize,
     copy: bool,
 ) -> Result<()> {
+    let url = &source.url;
     let ffmpeg = crate::paths::ffmpeg_path();
     if !ffmpeg.is_file() {
         return Err(anyhow!(
@@ -225,6 +231,84 @@ async fn run_ffmpeg(
         return Err(anyhow!("çıktı dosyası oluşmadı"));
     }
     Ok(())
+}
+
+#[cfg(target_os = "android")]
+async fn run_ffmpeg(
+    state: &Arc<AppState>,
+    source: &StreamSource,
+    out: &Path,
+    duration_secs: f64,
+    index: usize,
+    total: usize,
+    copy: bool,
+) -> Result<()> {
+    let codec: &[&str] = if copy {
+        &["-c:a", "copy"]
+    } else {
+        &["-c:a", "libmp3lame", "-b:a", "320k"]
+    };
+
+    let out_str = out
+        .to_str()
+        .ok_or_else(|| anyhow!("geçersiz çıktı dosya yolu"))?
+        .to_string();
+
+    let input_url = crate::api::local_proxy_url(state, &source.url, source.hls, source.mp3).await;
+
+    let mut args: Vec<String> = vec![
+        "-y".into(),
+        "-hide_banner".into(),
+        "-loglevel".into(),
+        "error".into(),
+        "-i".into(),
+        input_url,
+        "-vn".into(),
+    ];
+    for c in codec {
+        args.push((*c).into());
+    }
+    args.extend([
+        "-map_metadata".into(),
+        "-1".into(),
+        "-id3v2_version".into(),
+        "0".into(),
+        "-write_id3v1".into(),
+        "0".into(),
+        "-f".into(),
+        "mp3".into(),
+        out_str,
+    ]);
+
+    crate::android::run_ffmpeg_android(Arc::clone(state), args, duration_secs, index, total).await?;
+
+    if !out.is_file() || std::fs::metadata(out)?.len() < 1024 {
+        return Err(anyhow!("çıktı dosyası oluşmadı"));
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "ios")]
+async fn run_ffmpeg(
+    state: &Arc<AppState>,
+    source: &StreamSource,
+    out: &Path,
+    duration_secs: f64,
+    index: usize,
+    total: usize,
+    _copy: bool,
+) -> Result<()> {
+    crate::ios_audio::download_and_convert_to_mp3(
+        state,
+        source,
+        out,
+        duration_secs,
+        index,
+        total,
+        320,
+        None,
+    )
+    .await
 }
 
 /// Tek bir parçayı indirir, başlık + kapak + etiket uygular.
@@ -377,6 +461,12 @@ pub async fn download_one(state: &Arc<AppState>, item: &DownloadItem, index: usi
         )
     })
     .await??;
+
+    #[cfg(target_os = "android")]
+    crate::android::notify_track_saved(&final_path, &base_name, &artist);
+
+    #[cfg(target_os = "ios")]
+    crate::ios::notify_track_saved(&final_path, &base_name, &artist);
 
     // 7) Meta kaydı
     {

@@ -2,6 +2,7 @@
 //! Başka uygulama modüllerine bağımlı değildir (tanı örneği bu dosyayı doğrudan dahil eder).
 
 use serde::{Deserialize, Serialize};
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use wry::cookie::{Cookie, SameSite};
 
 /// Tek bir tarayıcı çerezi (WebView2'den okunur / geri yüklenir).
@@ -30,6 +31,7 @@ pub fn is_soundcloud_domain(domain: &str) -> bool {
 }
 
 impl CookieRec {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pub fn from_cookie(c: &Cookie<'_>, host_only: bool) -> Option<Self> {
         // Alan adı her zaman baştaki noktasız saklanır; alan/ana makine ayrımı `host_only` ile taşınır.
         let domain = c.domain()?.trim_start_matches('.').to_string();
@@ -50,6 +52,7 @@ impl CookieRec {
         })
     }
 
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pub fn to_cookie(&self) -> Cookie<'static> {
         // `cookie` kütüphanesi baştaki TEK noktayı okurken atar; WebView2'ye ".alan" gitsin
         // (alt alan adlarına da giden alan çerezi) diye iki nokta yazılır. Noktasız alan
@@ -105,6 +108,7 @@ mod tests {
         }
     }
 
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     #[test]
     fn domain_cookies_reach_webview2_with_a_leading_dot_and_host_cookies_without() {
         // WebView2'ye giden alan = Cookie::domain() çıktısı (wry bunu CreateCookie'ye verir).
@@ -118,6 +122,7 @@ mod tests {
         assert_eq!(r.to_cookie().domain(), Some("secure.soundcloud.com"), "ana makine çerezi: noktasız");
     }
 
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     #[test]
     fn cookie_conversion_roundtrip_keeps_every_attribute() {
         let r = rec("refresh", "tok", "soundcloud.com", Some(1_900_000_000));

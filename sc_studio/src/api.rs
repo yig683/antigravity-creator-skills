@@ -27,6 +27,7 @@ pub fn router(state: Shared) -> Router {
         .route("/static/{*path}", get(static_file))
         .route("/covers/{*path}", get(cover_file))
         .route("/downloads/{*path}", get(audio_file))
+        .route("/_internal/stream-proxy/{hint}", get(internal_stream_proxy))
         .route("/api/health", get(health))
         .route("/api/app/info", get(app_info))
         .route("/api/app/confirm-exit", post(confirm_exit))
@@ -262,7 +263,14 @@ async fn open_folder(State(state): State<Shared>, body: Option<Json<FolderReq>>)
     if !path.exists() {
         return json_error(StatusCode::NOT_FOUND, "Klasör bulunamadı");
     }
+    #[cfg(windows)]
     let _ = std::process::Command::new("explorer").arg(&path).spawn();
+    #[cfg(target_os = "android")]
+    crate::android::open_folder(&path);
+    #[cfg(target_os = "ios")]
+    crate::ios::open_folder(&path);
+    #[cfg(all(not(windows), not(target_os = "android"), not(target_os = "ios")))]
+    let _ = std::process::Command::new("xdg-open").arg(&path).spawn();
     Json(json!({ "success": true, "folder": path.display().to_string() })).into_response()
 }
 
@@ -284,7 +292,15 @@ async fn reveal_file(State(state): State<Shared>, Json(req): Json<RevealReq>) ->
         let arg = format!("/select,{}", path.display());
         let _ = std::process::Command::new("explorer").arg(arg).spawn();
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "android")]
+    {
+        crate::android::share_file(&path);
+    }
+    #[cfg(target_os = "ios")]
+    {
+        crate::ios::share_file(&path);
+    }
+    #[cfg(all(not(windows), not(target_os = "android"), not(target_os = "ios")))]
     {
         let _ = std::process::Command::new("xdg-open").arg(&dir).spawn();
     }
@@ -292,46 +308,70 @@ async fn reveal_file(State(state): State<Shared>, Json(req): Json<RevealReq>) ->
 }
 
 async fn browse_folder(State(state): State<Shared>) -> Response {
-    use std::sync::atomic::Ordering;
-
-    let current = state.cfg.read().await.target_dir();
-    let hwnd = state.main_hwnd.load(Ordering::Relaxed);
-    let picked = tokio::task::spawn_blocking(move || {
-        crate::winmsg::pick_folder_dialog(hwnd, "Şarkı Arşiv Klasörünü Seçin", Some(&current))
-    })
-    .await
-    .ok()
-    .flatten();
-
-    let Some(selected) = picked else {
-        return Json(json!({ "success": true, "cancelled": true })).into_response();
-    };
-    let resolved = PathBuf::from(selected.trim());
-    if let Err(e) = crate::paths::ensure_dir(&resolved) {
-        return json_error(StatusCode::BAD_REQUEST, format!("Klasör kullanılamadı: {}", e));
+    #[cfg(target_os = "android")]
+    {
+        let _ = state;
+        return Json(json!({
+            "success": true,
+            "cancelled": true,
+            "message": "Android'de yukarıdaki hazır klasörlerden birini seçebilirsiniz.",
+        }))
+        .into_response();
     }
 
-    let preset = {
-        let mut cfg = state.cfg.write().await;
-        cfg.uploader_source_dir = resolved.display().to_string();
-        let snapshot = cfg.clone();
-        drop(cfg);
-        let _ = config::save(&snapshot);
-        snapshot.active_folder_preset()
-    };
+    #[cfg(target_os = "ios")]
+    {
+        let _ = state;
+        return Json(json!({
+            "success": true,
+            "cancelled": true,
+            "message": "iOS'ta indirilen parçalar Dosyalar → iPhone'umda → SC Studio klasöründe saklanır.",
+        }))
+        .into_response();
+    }
 
-    Json(json!({
-        "success": true,
-        "cancelled": false,
-        "folder": resolved.display().to_string(),
-        "preset": preset,
-    }))
-    .into_response()
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        use std::sync::atomic::Ordering;
+
+        let current = state.cfg.read().await.target_dir();
+        let hwnd = state.main_hwnd.load(Ordering::Relaxed);
+        let picked = tokio::task::spawn_blocking(move || {
+            crate::winmsg::pick_folder_dialog(hwnd, "Şarkı Arşiv Klasörünü Seçin", Some(&current))
+        })
+        .await
+        .ok()
+        .flatten();
+
+        let Some(selected) = picked else {
+            return Json(json!({ "success": true, "cancelled": true })).into_response();
+        };
+        let resolved = PathBuf::from(selected.trim());
+        if let Err(e) = crate::paths::ensure_dir(&resolved) {
+            return json_error(StatusCode::BAD_REQUEST, format!("Klasör kullanılamadı: {}", e));
+        }
+
+        let preset = {
+            let mut cfg = state.cfg.write().await;
+            cfg.uploader_source_dir = resolved.display().to_string();
+            let snapshot = cfg.clone();
+            drop(cfg);
+            let _ = config::save(&snapshot);
+            snapshot.active_folder_preset()
+        };
+
+        Json(json!({
+            "success": true,
+            "cancelled": false,
+            "folder": resolved.display().to_string(),
+            "preset": preset,
+        }))
+        .into_response()
+    }
 }
 
 async fn app_info(State(state): State<Shared>) -> Json<Value> {
     let cfg = state.cfg.read().await.clone();
-    let ff = crate::paths::ffmpeg_path();
     let art_count = state.art.lock().map(|p| p.count()).unwrap_or(0);
     let seen_count = state.seen.read().await.len();
     let meta_count = state.meta.read().await.len();
@@ -339,8 +379,8 @@ async fn app_info(State(state): State<Shared>) -> Json<Value> {
 
     Json(json!({
         "version": env!("CARGO_PKG_VERSION"),
-        "ffmpeg_ok": ff.is_file(),
-        "ffmpeg_path": ff.display().to_string(),
+        "ffmpeg_ok": crate::paths::ffmpeg_available(),
+        "ffmpeg_path": crate::paths::ffmpeg_display_path(),
         "data_dir": crate::paths::data_dir().display().to_string(),
         "covers_dir": crate::paths::covers_dir().display().to_string(),
         "target_dir": cfg.target_dir().display().to_string(),
@@ -374,7 +414,7 @@ async fn get_settings(State(state): State<Shared>) -> Json<Value> {
     Json(json!({
         "config": safe,
         "oauth_configured": cfg.oauth_configured(),
-        "ffmpeg_ok": crate::paths::ffmpeg_path().is_file(),
+        "ffmpeg_ok": crate::paths::ffmpeg_available(),
         "target_dir": cfg.target_dir().display().to_string(),
         "target_preset": cfg.active_folder_preset(),
         "covers_dir": covers.display().to_string(),
@@ -694,40 +734,361 @@ async fn curator_preview(
         }
     }
 
-    let ffmpeg = crate::paths::ffmpeg_path();
-    if !ffmpeg.is_file() {
-        return json_error(
-            StatusCode::PRECONDITION_FAILED,
-            "Bu parçanın önizlemesi HLS akışı kullanıyor; çalmak için ffmpeg.exe gerekli.",
-        );
+    #[cfg(target_os = "android")]
+    {
+        let tmp_str = tmp_path.to_string_lossy().to_string();
+        let input_url = local_proxy_url(&state, &stream_url, !is_prog, is_mp3).await;
+        let args = vec![
+            "-y".into(),
+            "-hide_banner".into(),
+            "-loglevel".into(),
+            "error".into(),
+            "-t".into(),
+            "45".into(),
+            "-i".into(),
+            input_url,
+            "-vn".into(),
+            "-c:a".into(),
+            "libmp3lame".into(),
+            "-b:a".into(),
+            "128k".into(),
+            "-f".into(),
+            "mp3".into(),
+            tmp_str,
+        ];
+        if let Err(e) = crate::android::run_ffmpeg_simple(&args).await {
+            let _ = std::fs::remove_file(&tmp_path);
+            return json_error(StatusCode::BAD_GATEWAY, format!("Parça akışı çözülemedi: {e}"));
+        }
+        if !tmp_path.is_file() {
+            return json_error(StatusCode::BAD_GATEWAY, "Parça akışı çözülemedi.");
+        }
     }
 
-    let mut cmd = tokio::process::Command::new(&ffmpeg);
-    cmd.args(["-y", "-hide_banner", "-loglevel", "error", "-t", "45", "-i"])
-        .arg(&stream_url)
-        .args(["-vn", "-c:a", "libmp3lame", "-b:a", "128k", "-f", "mp3"])
-        .arg(&tmp_path)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
-        .stdin(std::process::Stdio::null())
-        .kill_on_drop(true);
-    #[cfg(windows)]
-    cmd.creation_flags(0x0800_0000);
-
-    let out = match cmd.output().await {
-        Ok(o) => o,
-        Err(e) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, format!("Önizleme başlatılamadı: {}", e)),
-    };
-    if !out.status.success() || !tmp_path.is_file() {
-        let _ = std::fs::remove_file(&tmp_path);
-        return json_error(StatusCode::BAD_GATEWAY, "Parça akışı çözülemedi.");
+    #[cfg(target_os = "ios")]
+    {
+        let src = crate::sc::StreamSource {
+            url: stream_url.clone(),
+            mp3: is_mp3,
+            hls: !is_prog,
+        };
+        if let Err(e) = crate::ios_audio::download_and_convert_to_mp3(
+            &state,
+            &src,
+            &tmp_path,
+            45.0,
+            0,
+            0,
+            128,
+            Some(45.0),
+        )
+        .await
+        {
+            let _ = std::fs::remove_file(&tmp_path);
+            return json_error(StatusCode::BAD_GATEWAY, format!("Parça akışı çözülemedi: {e}"));
+        }
+        if !tmp_path.is_file() {
+            return json_error(StatusCode::BAD_GATEWAY, "Parça akışı çözülemedi.");
+        }
     }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let ffmpeg = crate::paths::ffmpeg_path();
+        if !ffmpeg.is_file() {
+            return json_error(
+                StatusCode::PRECONDITION_FAILED,
+                "Bu parçanın önizlemesi HLS akışı kullanıyor; çalmak için ffmpeg.exe gerekli.",
+            );
+        }
+
+        let mut cmd = tokio::process::Command::new(&ffmpeg);
+        cmd.args(["-y", "-hide_banner", "-loglevel", "error", "-t", "45", "-i"])
+            .arg(&stream_url)
+            .args(["-vn", "-c:a", "libmp3lame", "-b:a", "128k", "-f", "mp3"])
+            .arg(&tmp_path)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .stdin(std::process::Stdio::null())
+            .kill_on_drop(true);
+        #[cfg(windows)]
+        cmd.creation_flags(0x0800_0000);
+
+        let out = match cmd.output().await {
+            Ok(o) => o,
+            Err(e) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, format!("Önizleme başlatılamadı: {}", e)),
+        };
+        if !out.status.success() || !tmp_path.is_file() {
+            let _ = std::fs::remove_file(&tmp_path);
+            return json_error(StatusCode::BAD_GATEWAY, "Parça akışı çözülemedi.");
+        }
+    }
+
     if std::fs::rename(&tmp_path, &cache_path).is_err() {
         let _ = std::fs::remove_file(&tmp_path);
         return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Önizleme önbelleğe alınamadı.");
     }
 
     serve_file(&cache_path, &headers, None)
+}
+
+const ALLOWED_MEDIA_EXTS: &[&str] = &[
+    "m3u8", "m4s", "m4a", "mp4", "mp3", "aac", "ts", "ogg", "flac", "wav", "fmp4", "cmfa",
+];
+
+#[derive(Deserialize)]
+struct StreamProxyQuery {
+    #[serde(default)]
+    t: String,
+    #[serde(default)]
+    u: String,
+}
+
+fn hint_filename_for_url(raw_url: &str, default_ext: &str) -> String {
+    let seg = if let Ok(parsed) = reqwest::Url::parse(raw_url) {
+        parsed
+            .path_segments()
+            .and_then(|s| s.last())
+            .unwrap_or("")
+            .to_string()
+    } else {
+        raw_url
+            .split(['?', '#'])
+            .next()
+            .unwrap_or("")
+            .rsplit('/')
+            .next()
+            .unwrap_or("")
+            .to_string()
+    };
+
+    let ext = seg
+        .rsplit_once('.')
+        .map(|(_, e)| e.to_ascii_lowercase())
+        .unwrap_or_default();
+
+    let chosen = if ext == "opus" {
+        "ogg"
+    } else if ALLOWED_MEDIA_EXTS.contains(&ext.as_str()) {
+        ext.as_str()
+    } else {
+        default_ext
+    };
+
+    format!("s.{chosen}")
+}
+
+pub fn build_proxy_url(port: u16, token: &str, upstream_url: &str, default_ext: &str) -> String {
+    if port == 0 || upstream_url.starts_with(&format!("http://127.0.0.1:{port}/")) {
+        return upstream_url.to_string();
+    }
+    let hint = hint_filename_for_url(upstream_url, default_ext);
+    format!(
+        "http://127.0.0.1:{port}/_internal/stream-proxy/{hint}?t={}&u={}",
+        urlencoding::encode(token),
+        urlencoding::encode(upstream_url)
+    )
+}
+
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub async fn local_proxy_url(state: &AppState, upstream_url: &str, is_hls: bool, is_mp3: bool) -> String {
+    let port = *state.port.read().await;
+    let default_ext = if is_hls {
+        "m3u8"
+    } else if is_mp3 {
+        "mp3"
+    } else {
+        "m4a"
+    };
+    build_proxy_url(port, &state.proxy_token, upstream_url, default_ext)
+}
+
+pub fn rewrite_m3u8(body: &str, base_url: &str, port: u16, token: &str) -> String {
+    static URI_ATTR_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let uri_re = URI_ATTR_RE.get_or_init(|| regex::Regex::new(r#"URI="([^"]+)""#).unwrap());
+
+    let base = reqwest::Url::parse(base_url).ok();
+    let resolve_and_proxy = |raw_ref: &str, default_ext: &str| -> String {
+        let trimmed = raw_ref.trim();
+        let resolved = if let Some(b) = base.as_ref() {
+            b.join(trimmed).map(|u| u.to_string()).unwrap_or_else(|_| trimmed.to_string())
+        } else {
+            trimmed.to_string()
+        };
+        if resolved.starts_with("http://") || resolved.starts_with("https://") {
+            build_proxy_url(port, token, &resolved, default_ext)
+        } else {
+            raw_ref.to_string()
+        }
+    };
+
+    let has_ext_x_map = body.contains("#EXT-X-MAP:");
+    let mut next_is_variant = false;
+    let mut out = Vec::new();
+
+    for line in body.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            out.push(String::new());
+            continue;
+        }
+        if trimmed.starts_with('#') {
+            if trimmed.starts_with("#EXT-X-STREAM-INF:") {
+                next_is_variant = true;
+            }
+            let tag_ext = if trimmed.starts_with("#EXT-X-MAP:") {
+                "mp4"
+            } else if trimmed.starts_with("#EXT-X-MEDIA:") || trimmed.starts_with("#EXT-X-I-FRAME-STREAM-INF:") {
+                "m3u8"
+            } else {
+                "m4s"
+            };
+            let replaced = uri_re.replace_all(line, |caps: &regex::Captures| {
+                let proxied = resolve_and_proxy(&caps[1], tag_ext);
+                format!(r#"URI="{proxied}""#)
+            });
+            out.push(replaced.into_owned());
+        } else {
+            let default_ext = if next_is_variant {
+                "m3u8"
+            } else if has_ext_x_map {
+                "m4s"
+            } else {
+                "mp3"
+            };
+            next_is_variant = false;
+            out.push(resolve_and_proxy(trimmed, default_ext));
+        }
+    }
+
+    let mut joined = out.join("\n");
+    joined.push('\n');
+    joined
+}
+
+fn is_m3u8_bytes(bytes: &[u8]) -> bool {
+    let without_bom = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+    let trimmed = without_bom.trim_ascii_start();
+    trimmed.starts_with(b"#EXTM3U")
+}
+
+async fn internal_stream_proxy(
+    State(state): State<Shared>,
+    AxPath(hint): AxPath<String>,
+    Query(q): Query<StreamProxyQuery>,
+    headers: HeaderMap,
+) -> Response {
+    if q.t.is_empty() || q.t != state.proxy_token {
+        return (StatusCode::FORBIDDEN, "forbidden").into_response();
+    }
+    let Ok(parsed) = reqwest::Url::parse(&q.u) else {
+        return (StatusCode::BAD_REQUEST, "invalid url").into_response();
+    };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return (StatusCode::BAD_REQUEST, "invalid scheme").into_response();
+    }
+    let own_port = *state.port.read().await;
+    if own_port != 0
+        && matches!(parsed.host_str(), Some("127.0.0.1" | "localhost" | "::1"))
+        && parsed.port_or_known_default() == Some(own_port)
+    {
+        return (StatusCode::BAD_REQUEST, "self-loop").into_response();
+    }
+
+    let range = headers.get(header::RANGE).and_then(|v| v.to_str().ok());
+    let resp = match state.sc.fetch_audio_response(&q.u, range).await {
+        Ok(r) => r,
+        Err(e) => return (StatusCode::BAD_GATEWAY, e).into_response(),
+    };
+
+    let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::OK);
+    let final_url = resp.url().to_string();
+    let url_path_lower = resp.url().path().to_ascii_lowercase();
+    let hint_lower = hint.to_ascii_lowercase();
+
+    let content_type = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("application/octet-stream")
+        .to_string();
+    let content_length = resp
+        .headers()
+        .get(reqwest::header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let content_range = resp
+        .headers()
+        .get(reqwest::header::CONTENT_RANGE)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let accept_ranges = resp
+        .headers()
+        .get(reqwest::header::ACCEPT_RANGES)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+
+    let ct_lower = content_type.to_ascii_lowercase();
+    let maybe_playlist = ct_lower.contains("mpegurl")
+        || hint_lower.ends_with(".m3u8")
+        || hint_lower.ends_with(".m3u")
+        || url_path_lower.ends_with(".m3u8")
+        || url_path_lower.ends_with(".m3u");
+
+    if maybe_playlist {
+        let bytes = match resp.bytes().await {
+            Ok(b) => b,
+            Err(e) => return (StatusCode::BAD_GATEWAY, e.to_string()).into_response(),
+        };
+        if is_m3u8_bytes(&bytes) {
+            let rewritten = rewrite_m3u8(
+                &String::from_utf8_lossy(&bytes),
+                &final_url,
+                own_port,
+                &state.proxy_token,
+            );
+            return (
+                StatusCode::OK,
+                [
+                    (header::CONTENT_TYPE, "application/vnd.apple.mpegurl"),
+                    (header::CACHE_CONTROL, "no-store"),
+                ],
+                rewritten,
+            )
+                .into_response();
+        }
+
+        let mut builder = Response::builder()
+            .status(status)
+            .header(header::CONTENT_TYPE, content_type)
+            .header(header::CONTENT_LENGTH, bytes.len().to_string());
+        if let Some(cr) = content_range {
+            builder = builder.header(header::CONTENT_RANGE, cr);
+        }
+        if let Some(ar) = accept_ranges {
+            builder = builder.header(header::ACCEPT_RANGES, ar);
+        }
+        return builder
+            .body(Body::from(bytes))
+            .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+    }
+
+    let mut builder = Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, content_type);
+    if let Some(cl) = content_length {
+        builder = builder.header(header::CONTENT_LENGTH, cl);
+    }
+    if let Some(cr) = content_range {
+        builder = builder.header(header::CONTENT_RANGE, cr);
+    }
+    if let Some(ar) = accept_ranges {
+        builder = builder.header(header::ACCEPT_RANGES, ar);
+    }
+
+    builder
+        .body(Body::from_stream(resp.bytes_stream()))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
 #[derive(Deserialize)]
@@ -1602,7 +1963,15 @@ fn open_in_browser(url: &str) {
             .args(["/C", "start", "", url])
             .spawn();
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "android")]
+    {
+        crate::android::open_external_url(url);
+    }
+    #[cfg(target_os = "ios")]
+    {
+        crate::ios::open_external_url(url);
+    }
+    #[cfg(all(not(windows), not(target_os = "android"), not(target_os = "ios")))]
     {
         let _ = std::process::Command::new("xdg-open").arg(url).spawn();
     }
@@ -2238,5 +2607,239 @@ mod tests {
         assert!(!req.skip_monetize);
         let bulk: UploadTrackReq = serde_json::from_str(r#"{"filename":"x.mp3","skip_monetize":true}"#).unwrap();
         assert!(bulk.skip_monetize);
+    }
+
+    #[test]
+    fn rewrite_m3u8_rewrites_fmp4_map_and_segments_with_extensions() {
+        let playlist = "\
+#EXTM3U
+#EXT-X-VERSION:7
+#EXT-X-MAP:URI=\"https://cf-hls-media.sndcdn.com/init/123.mp4?Policy=abc+def/ghi=&Signature=sig~1\"
+#EXTINF:9.984,
+https://cf-hls-media.sndcdn.com/media/seg1.m4s?Policy=abc+def/ghi=&Signature=sig~1
+#EXTINF:9.984,
+relative/seg2.m4s?k=1&v=2
+#EXTINF:9.984,
+noext_segment?token=xyz
+#EXTINF:5.0,
+https://cf-hls-media.sndcdn.com/media/track.opus?a=1
+#EXT-X-ENDLIST";
+
+        let base = "https://cf-hls-media.sndcdn.com/playlist/master.m3u8?exp=1";
+        let out = rewrite_m3u8(playlist, base, 48123, "tok123");
+        let lines: Vec<&str> = out.lines().collect();
+
+        assert!(lines[2].starts_with("#EXT-X-MAP:URI=\"http://127.0.0.1:48123/_internal/stream-proxy/s.mp4?t=tok123&u="));
+        let map_u = lines[2]
+            .split("&u=")
+            .nth(1)
+            .unwrap()
+            .trim_end_matches('"');
+        assert_eq!(
+            urlencoding::decode(map_u).unwrap(),
+            "https://cf-hls-media.sndcdn.com/init/123.mp4?Policy=abc+def/ghi=&Signature=sig~1"
+        );
+
+        assert!(lines[4].starts_with("http://127.0.0.1:48123/_internal/stream-proxy/s.m4s?t=tok123&u="));
+        let seg1_u = lines[4].split("&u=").nth(1).unwrap();
+        assert_eq!(
+            urlencoding::decode(seg1_u).unwrap(),
+            "https://cf-hls-media.sndcdn.com/media/seg1.m4s?Policy=abc+def/ghi=&Signature=sig~1"
+        );
+
+        assert!(lines[6].starts_with("http://127.0.0.1:48123/_internal/stream-proxy/s.m4s?t=tok123&u="));
+        let seg2_u = lines[6].split("&u=").nth(1).unwrap();
+        assert_eq!(
+            urlencoding::decode(seg2_u).unwrap(),
+            "https://cf-hls-media.sndcdn.com/playlist/relative/seg2.m4s?k=1&v=2"
+        );
+
+        assert!(lines[8].starts_with("http://127.0.0.1:48123/_internal/stream-proxy/s.m4s?t=tok123&u="));
+        let seg3_u = lines[8].split("&u=").nth(1).unwrap();
+        assert_eq!(
+            urlencoding::decode(seg3_u).unwrap(),
+            "https://cf-hls-media.sndcdn.com/playlist/noext_segment?token=xyz"
+        );
+
+        assert!(lines[10].starts_with("http://127.0.0.1:48123/_internal/stream-proxy/s.ogg?t=tok123&u="));
+        assert_eq!(lines[11], "#EXT-X-ENDLIST");
+    }
+
+    #[test]
+    fn rewrite_m3u8_rewrites_master_variant_playlists() {
+        let master = "\
+#EXTM3U
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aac\",NAME=\"main\",URI=\"audio_hi.m3u8?x=1\"
+#EXT-X-STREAM-INF:BANDWIDTH=160000,CODECS=\"mp4a.40.2\"
+variant_160?Policy=ab+c/d=&Sig=1~2";
+
+        let base = "https://cf-hls-media.sndcdn.com/abr/master.m3u8";
+        let out = rewrite_m3u8(master, base, 50000, "sec");
+        let lines: Vec<&str> = out.lines().collect();
+
+        assert!(lines[1].contains("http://127.0.0.1:50000/_internal/stream-proxy/s.m3u8?t=sec&u="));
+        assert!(lines[3].starts_with("http://127.0.0.1:50000/_internal/stream-proxy/s.m3u8?t=sec&u="));
+        let var_u = lines[3].split("&u=").nth(1).unwrap();
+        assert_eq!(
+            urlencoding::decode(var_u).unwrap(),
+            "https://cf-hls-media.sndcdn.com/abr/variant_160?Policy=ab+c/d=&Sig=1~2"
+        );
+    }
+
+    #[tokio::test]
+    async fn stream_proxy_end_to_end_auth_rewrite_and_range() {
+        let mock_app = Router::new()
+            .route(
+                "/playlist.m3u8",
+                get(|Query(params): Query<std::collections::HashMap<String, String>>| async move {
+                    let sig = params.get("Signature").cloned().unwrap_or_default();
+                    let body = format!(
+                        "#EXTM3U\n\
+                         #EXT-X-MAP:URI=\"/media/init.mp4?Policy=a+b/c=&Sig={sig}\"\n\
+                         #EXTINF:10.0,\n\
+                         /media/seg0.m4s?Signature=x+y/z=&Key-Pair-Id=K1~2\n"
+                    );
+                    (
+                        StatusCode::OK,
+                        [(header::CONTENT_TYPE, "application/vnd.apple.mpegurl")],
+                        body,
+                    )
+                }),
+            )
+            .route(
+                "/media/init.mp4",
+                get(|| async {
+                    (
+                        StatusCode::OK,
+                        [(header::CONTENT_TYPE, "video/mp4")],
+                        b"INITDATA0123".to_vec(),
+                    )
+                }),
+            )
+            .route(
+                "/media/seg0.m4s",
+                get(|headers: HeaderMap| async move {
+                    let data = b"SEG0DATA4567";
+                    if let Some(r) = headers.get(header::RANGE).and_then(|v| v.to_str().ok()) {
+                        if r == "bytes=0-3" {
+                            return (
+                                StatusCode::PARTIAL_CONTENT,
+                                [
+                                    (header::CONTENT_TYPE, "audio/mp4"),
+                                    (header::CONTENT_RANGE, "bytes 0-3/12"),
+                                    (header::ACCEPT_RANGES, "bytes"),
+                                ],
+                                data[..4].to_vec(),
+                            )
+                                .into_response();
+                        }
+                    }
+                    (
+                        StatusCode::OK,
+                        [
+                            (header::CONTENT_TYPE, "audio/mp4"),
+                            (header::ACCEPT_RANGES, "bytes"),
+                        ],
+                        data.to_vec(),
+                    )
+                        .into_response()
+                }),
+            );
+
+        let mock_listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let mock_port = mock_listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let _ = axum::serve(mock_listener, mock_app).await;
+        });
+
+        let state = Arc::new(AppState::new(Config::default()).unwrap());
+        let proxy_listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let proxy_port = proxy_listener.local_addr().unwrap().port();
+        *state.port.write().await = proxy_port;
+
+        let proxy_router = router(Arc::clone(&state));
+        tokio::spawn(async move {
+            let _ = axum::serve(proxy_listener, proxy_router).await;
+        });
+
+        let client = reqwest::Client::new();
+
+        // 1) Wrong/missing token rejected with 403
+        let bad_tok = client
+            .get(format!(
+                "http://127.0.0.1:{proxy_port}/_internal/stream-proxy/s.m3u8?t=wrong&u={}",
+                urlencoding::encode(&format!("http://127.0.0.1:{mock_port}/playlist.m3u8"))
+            ))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_tok.status(), reqwest::StatusCode::FORBIDDEN);
+
+        // 2) Self-loop to proxy's own port rejected with 400
+        let self_loop = client
+            .get(format!(
+                "http://127.0.0.1:{proxy_port}/_internal/stream-proxy/s.mp3?t={}&u={}",
+                urlencoding::encode(&state.proxy_token),
+                urlencoding::encode(&format!("http://127.0.0.1:{proxy_port}/api/health"))
+            ))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(self_loop.status(), reqwest::StatusCode::BAD_REQUEST);
+
+        // 3) Valid playlist proxy fetch & rewrite verification (including +, /, =, ~)
+        let upstream_playlist = format!(
+            "http://127.0.0.1:{mock_port}/playlist.m3u8?Signature=a+b/c=&Key=1~2"
+        );
+        let proxied_playlist_url = local_proxy_url(&state, &upstream_playlist, true, false).await;
+        assert!(proxied_playlist_url.starts_with(&format!(
+            "http://127.0.0.1:{proxy_port}/_internal/stream-proxy/s.m3u8?t="
+        )));
+        assert_eq!(
+            build_proxy_url(proxy_port, &state.proxy_token, &proxied_playlist_url, "m3u8"),
+            proxied_playlist_url
+        );
+
+        let resp = client.get(&proxied_playlist_url).send().await.unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+        assert_eq!(
+            resp.headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            Some("application/vnd.apple.mpegurl")
+        );
+        let body = resp.text().await.unwrap();
+        let lines: Vec<&str> = body.lines().collect();
+        assert!(lines[1].contains(&format!("http://127.0.0.1:{proxy_port}/_internal/stream-proxy/s.mp4?t=")));
+        assert!(lines[3].starts_with(&format!("http://127.0.0.1:{proxy_port}/_internal/stream-proxy/s.m4s?t=")));
+
+        let init_url = lines[1]
+            .split("URI=\"")
+            .nth(1)
+            .unwrap()
+            .trim_end_matches('"');
+        let seg_url = lines[3];
+
+        // 4) Fetch rewritten init.mp4
+        let init_resp = client.get(init_url).send().await.unwrap();
+        assert_eq!(init_resp.status(), reqwest::StatusCode::OK);
+        assert_eq!(init_resp.bytes().await.unwrap().as_ref(), b"INITDATA0123");
+
+        // 5) Fetch rewritten seg0.m4s with Range header -> 206 Partial Content
+        let seg_resp = client
+            .get(seg_url)
+            .header(reqwest::header::RANGE, "bytes=0-3")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(seg_resp.status(), reqwest::StatusCode::PARTIAL_CONTENT);
+        assert_eq!(
+            seg_resp
+                .headers()
+                .get(reqwest::header::CONTENT_RANGE)
+                .and_then(|v| v.to_str().ok()),
+            Some("bytes 0-3/12")
+        );
+        assert_eq!(seg_resp.bytes().await.unwrap().as_ref(), b"SEG0");
     }
 }

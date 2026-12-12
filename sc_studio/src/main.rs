@@ -10,28 +10,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod accounts;
-mod api;
-mod artwork;
-mod auth;
-mod assets;
-mod config;
-mod cookies;
-mod coverfx;
-mod download;
-mod id3;
-mod jobobj;
-mod paths;
-mod rng;
-mod sc;
-mod scan;
-mod session;
-mod score;
-mod state;
-mod titles;
-mod ui;
-mod winmsg;
-
+use sc_studio::{api, config, download, jobobj, paths, state, ui, winmsg};
 use std::sync::Arc;
 
 fn main() {

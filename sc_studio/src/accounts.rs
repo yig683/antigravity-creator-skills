@@ -29,7 +29,7 @@ pub struct AccountEntry {
 }
 
 /// Hesabı tanımlayan, sır içermeyen alanlar.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Identity {
     pub user_id: String,
     pub username: String,
@@ -279,12 +279,22 @@ fn protect(d: &[u8]) -> Option<Vec<u8>> {
 fn unprotect(d: &[u8]) -> Option<Vec<u8>> {
     dpapi::unprotect(d)
 }
-// Windows dışında hiçbir şey saklanmaz.
-#[cfg(not(windows))]
+// Android ve iOS'ta uygulama veri klasörü sanal alanla izoleli olduğundan
+// oturum çerezleri ve token'lar güvenli şekilde saklanabilir.
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn protect(d: &[u8]) -> Option<Vec<u8>> {
+    Some(d.to_vec())
+}
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn unprotect(d: &[u8]) -> Option<Vec<u8>> {
+    Some(d.to_vec())
+}
+// Windows, Android ve iOS dışında hiçbir şey saklanmaz.
+#[cfg(all(not(windows), not(target_os = "android"), not(target_os = "ios")))]
 fn protect(_: &[u8]) -> Option<Vec<u8>> {
     None
 }
-#[cfg(not(windows))]
+#[cfg(all(not(windows), not(target_os = "android"), not(target_os = "ios")))]
 fn unprotect(_: &[u8]) -> Option<Vec<u8>> {
     None
 }

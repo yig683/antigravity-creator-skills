@@ -2,7 +2,7 @@
 <html lang="tr">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
 <title>SC Studio</title>
 <link rel="icon" type="image/svg+xml" href="/static/logo.svg">
 <style>
@@ -17,7 +17,7 @@
   --tick:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23fff' stroke-width='3.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E");
 }
 *{box-sizing:border-box;margin:0;padding:0}
-html,body{height:100%}
+html,body{height:100%;width:100%;max-width:100%;overflow-x:hidden}
 body{
   background:var(--bg);color:var(--text);overflow:hidden;font-size:13px;line-height:1.45;
   font-family:"Segoe UI Variable Text","Segoe UI Variable","Segoe UI",-apple-system,BlinkMacSystemFont,Roboto,sans-serif;
@@ -53,12 +53,12 @@ input,select,textarea{font-family:inherit;font-size:13px}
 
 /* ======================================================= ONBOARDING */
 #login{
-  position:fixed;inset:0;z-index:220;display:grid;place-items:center;
+  position:fixed;inset:0;z-index:220;display:flex;align-items:center;justify-content:center;
   background:radial-gradient(circle at 50% 30%,rgba(255,85,0,.09),#09090b 58%);
-  backdrop-filter:blur(16px);padding:24px;overflow-y:auto
+  backdrop-filter:blur(16px);padding:16px;overflow-y:auto;overflow-x:hidden
 }
 #login .card{
-  position:relative;width:392px;max-width:100%;padding:36px 32px 28px;
+  position:relative;width:100%;max-width:392px;margin:auto;padding:36px 32px 28px;
   background:#121215;border:1px solid var(--line);border-radius:18px;
   box-shadow:0 30px 80px rgba(0,0,0,.65);text-align:center;animation:fadeUp .35s var(--ease) both
 }
@@ -515,10 +515,10 @@ select.sort-sel,select.sort-sel:focus{width:auto;height:32px;padding:0 30px 0 11
 /* ======================================================= MODALLAR & TOAST */
 .modal-back{
   position:fixed;inset:0;z-index:260;background:rgba(6,6,8,.74);backdrop-filter:blur(8px);
-  display:grid;place-items:center;padding:20px
+  display:flex;align-items:center;justify-content:center;padding:16px;overflow-y:auto;overflow-x:hidden
 }
 .modal-card{
-  width:420px;max-width:100%;background:#141418;border:1px solid var(--line-hi);
+  width:100%;max-width:420px;margin:auto;max-height:88dvh;overflow-y:auto;background:#141418;border:1px solid var(--line-hi);
   border-radius:14px;padding:20px;box-shadow:0 24px 68px rgba(0,0,0,.72);animation:fadeUp .2s var(--ease)
 }
 .modal-head{display:flex;align-items:center;gap:12px;margin-bottom:12px}
@@ -559,6 +559,84 @@ select.sort-sel,select.sort-sel:focus{width:auto;height:32px;padding:0 30px 0 11
   .view{padding:20px 22px}
   .player{grid-template-columns:160px minmax(250px,1fr) 170px;gap:12px}
   #vizCanvas{display:none}
+}
+@media (hover:none){
+  .row-actions{opacity:1 !important}
+  .kv{display:none}
+}
+@media (max-width:768px){
+  #app{height:100dvh;display:flex;flex-direction:column}
+  .shell{flex-direction:column;flex:1;min-height:0}
+  .rail{
+    width:100%;height:auto;flex-direction:row;align-items:center;
+    padding:6px 8px;gap:4px;border-right:none;border-bottom:1px solid var(--line);flex-shrink:0
+  }
+  .rail .brand,.rail .rail-section,.rail .rail-spacer{display:none}
+  .rail .nav{display:flex;flex-direction:row;flex:1;gap:2px;min-width:0}
+  .rail .nav-item{
+    flex:1;flex-direction:column;justify-content:center;align-items:center;
+    gap:2px;padding:6px 4px;font-size:10.5px;min-width:0;text-align:center
+  }
+  .rail .nav-left{flex-direction:column;gap:3px;align-items:center}
+  .rail .nav-item.active::before{
+    left:16px;right:16px;top:auto;bottom:0;width:auto;height:2.5px;border-radius:3px 3px 0 0
+  }
+  .rail .nav-count{font-size:9.5px;padding:0 5px;min-width:16px}
+  .rail .account-row{width:auto;padding:4px 8px;margin-top:0;flex-shrink:0;border-radius:99px}
+  .job-box{
+    position:fixed;left:8px;right:8px;bottom:86px;z-index:190;
+    box-shadow:0 12px 32px rgba(0,0,0,.75)
+  }
+  .view{padding:14px 12px 24px}
+  .page-head{flex-wrap:wrap;gap:10px;margin-bottom:12px}
+  .page-title{font-size:19px}
+  .head-controls{width:100%;flex-wrap:wrap;gap:6px}
+  .search-box{flex:1;min-width:140px}
+  .tabs{
+    flex-wrap:nowrap;overflow-x:auto;-webkit-overflow-scrolling:touch;
+    scrollbar-width:none;padding-bottom:4px;margin-bottom:12px
+  }
+  .tabs::-webkit-scrollbar{display:none}
+  .tab{flex-shrink:0;padding:8px 10px 9px}
+  .sc-bar{height:48px;padding:6px 8px;gap:6px}
+  .sc-bar > *{flex-shrink:0}
+  .sc-pick{min-width:105px;max-width:148px}
+  .sc-upload-pick{max-width:148px}
+  .batch-bar{flex-wrap:wrap;gap:8px}
+  .batch-bar .right{flex-wrap:wrap;gap:6px}
+  .track-row{grid-template-columns:22px 40px minmax(0,1fr) auto;gap:8px;padding:8px 6px}
+  .track-row.cand{grid-template-columns:20px 40px minmax(0,1fr) 36px auto;gap:8px}
+  .cover,.track-row.cand .cover{width:40px;height:40px}
+  .row-actions{opacity:1 !important}
+  .row-right{gap:6px}
+  .popover{
+    position:fixed;left:12px;right:12px;top:auto;bottom:92px;
+    width:auto;max-width:none;max-height:66dvh;overflow-y:auto;z-index:250
+  }
+  .player{
+    height:auto;grid-template-columns:minmax(0,1fr) auto auto;grid-template-rows:auto auto;
+    gap:4px 8px;padding:8px 12px
+  }
+  .p-center{display:contents}
+  .p-scrub{grid-column:1 / -1;grid-row:1;gap:6px}
+  .p-left{grid-column:1;grid-row:2;min-width:0;gap:9px}
+  .p-cover{width:38px;height:38px}
+  .p-trans{grid-column:2;grid-row:2;gap:4px}
+  .p-right{grid-column:3;grid-row:2;gap:4px}
+  #vizCanvas,.vol-wrap{display:none}
+  #toasts{left:12px;right:12px;bottom:96px;max-width:none}
+  #login .card{padding:26px 20px 22px}
+  #login .adv .box > div{flex-wrap:wrap}
+  .filter-btn{min-width:0;max-width:100%}
+  #filterSummary{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+}
+@media (max-width:600px){
+  .rail .account-row{padding:4px}
+  .rail .account-nm,.rail .account-row .chev{display:none}
+  .row-fmt{display:none}
+  #shuffleBtn,#loopBtn{display:none}
+  .p-play{width:34px;height:34px}
+  .tbtn{width:28px;height:28px}
 }
 </style>
 </head>
@@ -664,7 +742,7 @@ select.sort-sel,select.sort-sel:focus{width:auto;height:32px;padding:0 30px 0 11
     </div>
 
     <p class="note">Giriş yapmadan da tüm tarama ve indirme araçları çalışır.</p>
-    <p class="note" style="margin-top:6px;font-size:10px;color:#50525a">SC Studio bağımsız bir masaüstü uygulamasıdır; SoundCloud ile bağlantılı değildir.</p>
+    <p class="note" style="margin-top:6px;font-size:10px;color:#50525a">SC Studio bağımsız bir uygulamasıdır; SoundCloud ile bağlantılı değildir.</p>
 
     <details class="adv">
       <summary>Gelişmiş: Chrome oturumu / OAuth</summary>
@@ -1481,7 +1559,7 @@ async function directUploadTrack(track) {
 function openCoverLightbox(src, title) {
   if (!src) return;
   openModal(
-    '<div class="modal-card" style="width:400px;text-align:center"><div class="modal-head"><div class="modal-title" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' +
+    '<div class="modal-card" style="width:100%;max-width:400px;text-align:center"><div class="modal-head"><div class="modal-title" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' +
     esc(title || "Kapak") + '</div><button class="ico-btn" id="mClose" aria-label="Kapat">' + ico("x") + '</button></div>' +
     '<img class="lightbox-img" src="' + esc(src) + '" onerror="this.src=\'/static/icon.png\'" alt=""></div>',
     () => { $("mClose").onclick = closeModal; }

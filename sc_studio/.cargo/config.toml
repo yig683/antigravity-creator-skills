@@ -1,4 +1,4 @@
 # C runtime kutuphanesini exe icine gom: hedef makinede VC++ Redistributable
 # kurulu olmasa da uygulama acilabilsin.
-[build]
+[target.x86_64-pc-windows-msvc]
 rustflags = ["-C", "target-feature=+crt-static"]

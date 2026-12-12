@@ -91,7 +91,7 @@ pub struct AppState {
     /// SoundCloud dahili yükleme durumu.
     pub upload_status: RwLock<UploadStatus>,
     /// Arayüz thread'ine olay göndermek için (tarayıcı penceresi vb.).
-    pub ui_tx: Mutex<Option<tao::event_loop::EventLoopProxy<crate::ui::UiEvent>>>,
+    pub ui_tx: Mutex<Option<crate::ui::UiSender>>,
     pub seen: RwLock<HashSet<String>>,
     pub meta: RwLock<HashMap<String, TrackMeta>>,
     pub curator: RwLock<CuratorStatus>,
@@ -99,6 +99,7 @@ pub struct AppState {
     pub art: Mutex<ArtworkPool>,
     pub rng: Mutex<Rng>,
     pub port: RwLock<u16>,
+    pub proxy_token: String,
 }
 
 impl AppState {
@@ -106,7 +107,7 @@ impl AppState {
         let sc = ScClient::new(&cfg.client_id)?;
 
         // ffmpeg yoksa kullanıcı bunu ilk indirmeye kadar değil, hemen görsün.
-        let initial_log = if crate::paths::ffmpeg_path().is_file() {
+        let initial_log = if crate::paths::ffmpeg_available() {
             "AI Küratör hazır.".to_string()
         } else {
             "AI Küratör hazır — ancak ffmpeg.exe bulunamadı, indirme çalışmaz."
@@ -135,6 +136,7 @@ impl AppState {
             art: Mutex::new(ArtworkPool::load()),
             rng: Mutex::new(Rng::new()),
             port: RwLock::new(0),
+            proxy_token: crate::auth::random_token(24),
         })
     }
 
