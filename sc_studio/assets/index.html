@@ -340,6 +340,12 @@ textarea{resize:vertical;min-height:92px;line-height:1.5;font-size:12px}
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:flex;align-items:center;gap:6px
 }
 .t-meta .artist{color:var(--dim);font-weight:500;max-width:160px;overflow:hidden;text-overflow:ellipsis}
+.g-chip{
+  flex:none;padding:1px 6px;border-radius:5px;font-size:10.5px;font-weight:600;letter-spacing:.01em;
+  color:#ffb188;background:rgba(255,85,0,.12)
+}
+.g-chip.dim{color:var(--muted);background:rgba(255,255,255,.06);font-weight:500}
+.t-meta .mom{color:var(--dim);font-variant-numeric:tabular-nums}
 
 .score-num{
   min-width:38px;padding:3px 0;border-radius:8px;text-align:center;
@@ -889,7 +895,7 @@ select.sort-sel,select.sort-sel:focus{width:auto;height:32px;padding:0 30px 0 11
                     </div>
                   </div>
                   <div class="pop-group">
-                    <span class="pop-label" title="Seçili aralıkta yeterli popüler parça çıkmazsa, aynı türden daha eski ve çok dinlenmiş parçalarla (en çok 1 yıl) tamamlar. Kapalıyken yalnızca seçili aralığa bakılır.">Az çıkarsa aralığı genişlet</span>
+                    <span class="pop-label" title="Seçili aralıkta yeterli popüler parça çıkmazsa, aynı türden biraz daha eski ama hâlâ yükselen parçalarla (seçilen aralığın 4 katı, en az 30 en çok 90 gün) tamamlar. Kapalıyken yalnızca seçili aralığa bakılır.">Az çıkarsa aralığı genişlet</span>
                     <div class="seg" id="expandSeg">
                       <button class="pill active" data-val="1">Açık</button>
                       <button class="pill" data-val="0">Kapalı</button>
@@ -926,6 +932,7 @@ select.sort-sel,select.sort-sel:focus{width:auto;height:32px;padding:0 30px 0 11
             <div class="right">
               <select id="candSort" class="sort-sel">
                 <option value="score">Skor</option>
+                <option value="momentum">İvme</option>
                 <option value="views">Dinlenme</option>
                 <option value="likes">Beğeni</option>
                 <option value="recent">En Yeni</option>
@@ -1888,7 +1895,7 @@ function renderScanSkeleton(n) {
   $("candList").innerHTML = html;
 }
 
-const scoreClass = (s) => (s >= 80 ? "" : s >= 60 ? "mid" : "low");
+const scoreClass = (s) => (s >= 70 ? "" : s >= 55 ? "mid" : "low");
 
 function resetPlayerUi(kindFilter) {
   if (kindFilter && state.player.kind !== kindFilter) return;
@@ -1912,7 +1919,8 @@ function renderCandidates() {
   if (state.scanning && !state.candidates.length) return;
   const list = state.candidates.slice();
   const mode = $("candSort").value;
-  if (mode === "views") list.sort((a, b) => b.views - a.views);
+  if (mode === "momentum") list.sort((a, b) => (b.per_day || 0) - (a.per_day || 0));
+  else if (mode === "views") list.sort((a, b) => b.views - a.views);
   else if (mode === "likes") list.sort((a, b) => b.likes - a.likes);
   else if (mode === "recent") list.sort((a, b) => a.days_ago - b.days_ago);
 
@@ -1947,7 +1955,15 @@ function renderCandidates() {
     const done = state.completedUrls.has(c.url);
     const fail = state.failedUrls.has(c.url);
     const checked = state.selectedUrls.has(c.url);
-    const reasonText = (c.reasons || []).slice(0, 2).map((r) => r.replace(/\s*\([^)]*\)/, "")).join(" · ");
+    const shown = new Set([c.genre]);
+    const reasonText = (c.reasons || [])
+      .filter((r) => !shown.has(r) && !/\/gün$/.test(r) && !/farklı yükleme$/.test(r))
+      .slice(0, 2).join(" · ");
+    const chips =
+      (c.genre ? '<span class="g-chip">' + esc(c.genre) + '</span>' : '') +
+      (c.uploads >= 2 ? '<span class="g-chip dim" title="Aynı şarkı ' + c.uploads + ' farklı hesaptan yüklenmiş: akım sinyali">' + c.uploads + ' yükleme</span>' : '') +
+      (c.out_of_window ? '<span class="g-chip dim" title="Seçilen tarih aralığının dışında; aralık genişletilerek bulundu">Eski</span>' : '') +
+      (c.previously_seen ? '<span class="g-chip dim" title="Daha önceki bir taramada gösterilmişti">Görüldü</span>' : '');
 
     let actHtml = '<button class="btn sm ghost" data-dl="' + i + '"' + (state.downloading ? " disabled" : "") + '>' + ico(fail ? "rotate-cw" : "download") + (fail ? "Tekrar" : "İndir") + '</button>';
     if (dlNow) actHtml = '<span class="row-fmt" style="color:#ffb188">' + esc(state.stage || "İndiriliyor...") + '</span>';
@@ -1961,9 +1977,10 @@ function renderCandidates() {
       '</div>' +
       '<div class="t-main">' +
         '<div class="t-name" title="' + esc(c.title) + '">' + esc(c.title) + '</div>' +
-        '<div class="t-meta">' +
+        '<div class="t-meta">' + chips +
           '<span class="artist">' + esc(c.uploader) + '</span><span>·</span>' +
           '<span>' + nfmt(c.views) + ' dinlenme</span><span>·</span>' +
+          (c.per_day >= 100 ? '<span class="mom" title="Günlük dinlenme (ivme)">' + nfmt(c.per_day) + '/gün</span><span>·</span>' : '') +
           '<span>' + esc(c.duration_str) + '</span><span>·</span>' +
           '<span>' + esc(c.date_str) + '</span>' +
           (reasonText ? '<span>·</span><span>' + esc(reasonText) + '</span>' : '') +

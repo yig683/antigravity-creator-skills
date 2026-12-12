@@ -2531,6 +2531,7 @@ mod tests {
                 likes: 10,
                 score: 90,
                 reasons: vec![],
+                ..Default::default()
             }],
             completed_urls: vec!["https://soundcloud.com/zyro/test".into()],
             failed_urls: vec!["https://soundcloud.com/zyro/fail".into()],

@@ -9,6 +9,7 @@ use anyhow::{anyhow, Result};
 use regex::Regex;
 use serde::Deserialize;
 use serde_json::Value;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
 use std::time::Duration;
 use tokio::sync::RwLock;
@@ -48,6 +49,9 @@ pub struct Track {
     pub streamable: bool,
     pub blocked: bool,
     pub transcodings: Vec<Transcoding>,
+    /// API yanıtı `media` alanını içeriyor muydu? (Boş transcoding listesi ile
+    /// alanın hiç gelmemesini ayırt etmek için.)
+    pub has_media: bool,
     /// Akış adresini çözerken SoundCloud web istemcisinin gönderdiği belirteç.
     pub track_authorization: String,
 }
@@ -66,6 +70,12 @@ impl Track {
             .get("artwork_url")
             .and_then(Value::as_str)
             .map(|s| s.replace("-large.", "-t500x500."));
+
+        let has_media = v
+            .get("media")
+            .and_then(|m| m.get("transcodings"))
+            .and_then(Value::as_array)
+            .is_some();
 
         let transcodings = v
             .get("media")
@@ -148,6 +158,7 @@ impl Track {
             // SNIP: yalnızca 30 sn önizleme (Go+ parçası); tam hali indirilemez.
             blocked: matches!(v.get("policy").and_then(Value::as_str), Some("BLOCK") | Some("SNIP")),
             transcodings,
+            has_media,
             track_authorization: v
                 .get("track_authorization")
                 .and_then(Value::as_str)
@@ -181,6 +192,7 @@ pub struct ScClient {
     http: reqwest::Client,
     stream_http: reqwest::Client,
     client_id: RwLock<String>,
+    requests: AtomicUsize,
 }
 
 #[derive(Deserialize)]
@@ -213,7 +225,18 @@ impl ScClient {
             http,
             stream_http,
             client_id: RwLock::new(initial),
+            requests: AtomicUsize::new(0),
         })
+    }
+
+    /// Toplam gönderilen API istek sayısını döndürür.
+    pub fn request_count(&self) -> usize {
+        self.requests.load(Ordering::Relaxed)
+    }
+
+    /// İstek sayacını sıfırlar.
+    pub fn reset_request_count(&self) {
+        self.requests.store(0, Ordering::Relaxed);
     }
 
     pub async fn client_id(&self) -> String {
@@ -286,22 +309,55 @@ impl ScClient {
     }
 
     async fn get(&self, url: &str, params: &[(&str, String)]) -> Result<Value> {
-        for attempt in 0..2 {
+        // 429 ve 5xx yanıtlarında kademeli bekleme ile en fazla 3 yeniden deneme.
+        const RETRY_DELAYS_MS: [u64; 3] = [600, 1_500, 3_000];
+        let mut refreshed_auth = false;
+        let mut retry_idx = 0usize;
+
+        loop {
             let cid = self.client_id().await;
             let mut query: Vec<(&str, String)> = params.to_vec();
             query.push(("client_id", cid));
 
-            let resp = self.http.get(url).query(&query).send().await?;
+            self.requests.fetch_add(1, Ordering::Relaxed);
+            let resp = match self.http.get(url).query(&query).send().await {
+                Ok(r) => r,
+                Err(e) => {
+                    if retry_idx < RETRY_DELAYS_MS.len() && (e.is_timeout() || e.is_connect()) {
+                        let delay = Duration::from_millis(RETRY_DELAYS_MS[retry_idx]);
+                        retry_idx += 1;
+                        tokio::time::sleep(delay).await;
+                        continue;
+                    }
+                    return Err(e.into());
+                }
+            };
             let status = resp.status();
 
             if status == reqwest::StatusCode::UNAUTHORIZED
                 || status == reqwest::StatusCode::FORBIDDEN
             {
-                if attempt == 0 {
+                if !refreshed_auth {
+                    refreshed_auth = true;
                     self.refresh_client_id().await;
                     continue;
                 }
                 return Err(anyhow!("SoundCloud yetkilendirme hatası ({})", status));
+            }
+            if status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
+                if retry_idx < RETRY_DELAYS_MS.len() {
+                    let retry_after = resp
+                        .headers()
+                        .get(reqwest::header::RETRY_AFTER)
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(parse_retry_after);
+                    let delay = retry_after
+                        .unwrap_or_else(|| Duration::from_millis(RETRY_DELAYS_MS[retry_idx]));
+                    retry_idx += 1;
+                    tokio::time::sleep(delay).await;
+                    continue;
+                }
+                return Err(anyhow!("SoundCloud hatası: HTTP {}", status));
             }
             if status == reqwest::StatusCode::NOT_FOUND {
                 return Err(anyhow!("Bulunamadı: {}", url));
@@ -311,7 +367,6 @@ impl ScClient {
             }
             return Ok(resp.json::<Value>().await?);
         }
-        Err(anyhow!("SoundCloud isteği başarısız"))
     }
 
     /// Bir kullanıcı/parça/playlist URL'sini API nesnesine çevirir.
@@ -388,6 +443,11 @@ impl ScClient {
     /// parça listesine çevirir. (Orijinal sürüm yalnızca kullanıcı linklerini
     /// destekliyordu, tek parça linki verince sessizce boş dönüyordu.)
     pub async fn tracks_from_url(&self, url: &str) -> Result<Vec<Track>> {
+        self.tracks_from_url_pages(url, 1).await
+    }
+
+    /// Kullanıcı profilleri için `max_pages` sayfaya kadar (sayfa başı 50) parça çeker.
+    pub async fn tracks_from_url_pages(&self, url: &str, max_pages: usize) -> Result<Vec<Track>> {
         let trimmed = url.trim().split(['?', '#']).next().unwrap_or("");
         let mut base = trimmed.trim_end_matches('/').to_string();
         // ".../likes" linki kullanıcının parçalarını değil beğenilerini ister.
@@ -430,7 +490,22 @@ impl ScClient {
                 if id.is_empty() {
                     return Err(anyhow!("Kaynak çözümlenemedi: {}", url));
                 }
-                self.user_tracks(&id, 50, 0).await
+                let mut all = self.user_tracks(&id, 50, 0).await?;
+                let pages = max_pages.clamp(1, 3);
+                if pages > 1 && all.len() >= 50 {
+                    for page in 1..pages {
+                        if let Ok(more) = self.user_tracks(&id, 50, page * 50).await {
+                            let full = more.len() >= 50;
+                            all.extend(more);
+                            if !full {
+                                break;
+                            }
+                        } else {
+                            break;
+                        }
+                    }
+                }
+                Ok(all)
             }
         }
     }
@@ -589,6 +664,12 @@ impl ScClient {
     }
 }
 
+/// `Retry-After` başlığını saniye cinsinden okur (en fazla 10 sn ile sınırlı).
+fn parse_retry_after(raw: &str) -> Option<Duration> {
+    let secs = raw.trim().parse::<u64>().ok()?;
+    Some(Duration::from_secs(secs.clamp(1, 10)))
+}
+
 /// Akış gerçekten MP3 ses mi? ("audio/mpeg" evet, "audio/mpegurl" hayır —
 /// o bir HLS oynatma listesi türü.)
 fn is_mp3_mime(mime: &str) -> bool {
@@ -607,6 +688,14 @@ mod tests {
         assert!(!is_mp3_mime("audio/mpegurl"));
         assert!(!is_mp3_mime("audio/mp4; codecs=\"mp4a.40.2\""));
         assert!(!is_mp3_mime(""));
+    }
+
+    #[test]
+    fn retry_after_parses_and_clamps_seconds() {
+        assert_eq!(parse_retry_after("2"), Some(Duration::from_secs(2)));
+        assert_eq!(parse_retry_after(" 0 "), Some(Duration::from_secs(1)));
+        assert_eq!(parse_retry_after("120"), Some(Duration::from_secs(10)));
+        assert_eq!(parse_retry_after("Wed, 21 Oct 2015 07:28:00 GMT"), None);
     }
 }
 

@@ -60,12 +60,20 @@ elle yapıştırılabilir.
 
 ## Özellikler
 
-- **AI Küratör taraması** — 4 hazır havuz (hardtekk, phonk, slowed+reverb,
-  karışık) + 11 referans kanal + özel link/terim. Taramalar paralel çalışır.
-- **Çok boyutlu puanlama** — viral anahtar kelimeler, süre, dinlenme, beğeni,
-  beğeni oranı, repost ve "referans kanal" bonusu. Ağırlıklar orijinalle birebir.
-- **Tekrarsız keşif** — görülen parçalar hatırlanır; havuz tükenirse en iyi
-  sonuçlarla doldurulur ve durum çubuğu bunu açıkça söyler.
+- **Keşif motoru v3** (`src/scan.rs`, `src/score.rs`) — 4 hazır havuz (hardtekk, phonk,
+  slowed+reverb, karışık) + 11 referans kanal + beğeniler + özel link/terim. Havuz başına
+  ~30 istek: tür etiketi aramaları + türe özel anahtar kelimeler + en hızlı yükselen
+  parçaların SoundCloud "benzer parçalar" listeleri. 429/5xx'te kademeli yeniden deneme.
+- **Puan (0–100)** — ivme (günlük dinlenme) 35 · tür uyumu 30 · popülerlik 10 ·
+  etkileşim (Bayes yumuşatmalı beğeni/repost oranı) 10 · tazelik 10 · aynı şarkının
+  birden çok hesapta yüklenmesi (akım) +5 · referans kanal +6. Kelimeler kelime
+  sınırında, süslü Unicode başlıklar (𝐒𝐥𝐨𝐰𝐞𝐝, ｓｌｏｗｅｄ, ꜱʟᴏᴡᴇᴅ) düzleştirilerek eşlenir.
+- **Temiz liste** — DRM'li / yalnızca önizlemeli parçalar, podcast & saatlik döngüler,
+  türe uymayanlar ve arşivde zaten olan şarkılar elenir; aynı şarkının farklı yüklemeleri
+  tek kayda birleşir. Sıralama önce seçilen aralığa sadıktır; "genişlet" açıksa en çok
+  30–90 güne kadar yükselen parçalarla tamamlar. Daha önce gösterilenler yalnızca liste
+  başka türlü dolmuyorsa "Görüldü" etiketiyle döner.
+- **Canlı deneme** — `cargo run --release --example discover_probe -- hardtekk phonk`
 - **Akıllı başlık** — `y2mate.com - X (320kbps) [slowed]` → `X (Slowed + Reverb)`.
   6 stil + 13 varyasyonluk rastgele havuz.
 - **Gerçek kapaklar** — 208 görsellik gömülü havuzdan tekrarsız seçim,

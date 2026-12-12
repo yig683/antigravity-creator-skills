@@ -148,7 +148,7 @@ impl Config {
         if !matches!(self.library_sort.as_str(), "recent" | "name" | "size") {
             self.library_sort = "recent".into();
         }
-        if !matches!(self.cand_sort.as_str(), "score" | "views" | "likes" | "recent") {
+        if !matches!(self.cand_sort.as_str(), "score" | "momentum" | "views" | "likes" | "recent") {
             self.cand_sort = "score".into();
         }
         if !matches!(self.cover_style.as_str(), "original" | "varied" | "bold") {

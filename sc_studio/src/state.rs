@@ -18,7 +18,7 @@ pub struct TrackMeta {
     pub cover: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Default)]
 pub struct Candidate {
     pub id: String,
     pub title: String,
@@ -32,6 +32,16 @@ pub struct Candidate {
     pub likes: i64,
     pub score: i32,
     pub reasons: Vec<String>,
+    /// Baskın tür etiketi ("Hardtekk", "Phonk", "Slowed + Reverb", "Sped Up", "Edit").
+    pub genre: String,
+    /// Günlük dinlenme (ivme).
+    pub per_day: i64,
+    /// Aynı şarkıyı yükleyen farklı hesap sayısı.
+    pub uploads: u32,
+    /// Liste tamamlanamadığı için daha önce gösterilmiş parça yeniden listelendi.
+    pub previously_seen: bool,
+    /// Seçilen tarih aralığının dışında (genişletilmiş aramadan).
+    pub out_of_window: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
